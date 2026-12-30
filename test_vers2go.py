@@ -9,8 +9,8 @@ import unittest
 import zipfile
 from xml.dom import minidom
 
-from vers2go import (LABEL_SPACE_IN, amen_overlaps, build_plan, compute_font_size,
-                     generate_presentation, parse_header, slide_layout)
+from vers2go import (LABEL_SPACE_IN, Mark, build_plan, compute_font_size, corner_overlaps,
+                     generate_presentation, parse_header, slide_layout, toggle_repeat)
 
 
 def song(*blocks):
@@ -142,15 +142,61 @@ class AmenTests(unittest.TestCase):
 
     def test_full_slide_makes_room(self):
         slide = build_plan("\n".join(["Un vers destul de lung pentru slide"] * 8)).slides[-1]
-        self.assertTrue(amen_overlaps(slide.text, compute_font_size(slide.text)))
+        self.assertTrue(corner_overlaps(slide.text, compute_font_size(slide.text)))
         font_pt, band_in = slide_layout(slide)
         self.assertEqual(band_in, LABEL_SPACE_IN)
-        self.assertFalse(amen_overlaps(slide.text, font_pt))
+        self.assertFalse(corner_overlaps(slide.text, font_pt))
 
     def test_full_slide_keeps_full_size_when_off(self):
         slide = build_plan("\n".join(["Un vers destul de lung pentru slide"] * 8)).slides[-1]
         self.assertEqual(slide_layout(slide, show_amen=False),
                          (compute_font_size(slide.text), 0.0))
+
+
+class MarkTests(unittest.TestCase):
+    LYRICS = song("S1\nunu", "R\ncor\ncor bis", "S2\ndoi")
+
+    def test_only_the_chosen_occurrence_is_marked(self):
+        slides = build_plan(self.LYRICS, "Titlu", "", {("R", 2): Mark("P")}).slides
+        self.assertEqual([s.note for s in slides], ["", "", "", "", "P"])
+
+    def test_repeat_whole_slide(self):
+        marks = {("R", 1): Mark(repeat=True)}
+        slides = build_plan(self.LYRICS, "", "", marks).slides
+        self.assertEqual(slides[1].text, "/: cor\ncor bis :/")
+        self.assertEqual(slides[3].text, "cor\ncor bis")
+
+    def test_repeat_is_not_doubled(self):
+        slides = build_plan("/: unu\ndoi :/", marks={("S1", 1): Mark(repeat=True)}).slides
+        self.assertEqual(slides[0].text, "/: unu\ndoi :/")
+
+    def test_toggle_repeat_adds_and_removes(self):
+        self.assertEqual(toggle_repeat("unu\ndoi\n"), "/: unu\ndoi :/\n")
+        self.assertEqual(toggle_repeat("/: unu\ndoi :/\n"), "unu\ndoi\n")
+
+    def test_toggle_repeat_keeps_labels_and_sections_apart(self):
+        before = "S1\nunu\n\nR: cor\ncor bis"
+        after = "S1\n/: unu :/\n\nR: /: cor\ncor bis :/"
+        self.assertEqual(toggle_repeat(before), after)
+        self.assertEqual(toggle_repeat(after), before)
+        self.assertEqual(codes(after), "S1 R")
+
+    def test_full_slide_makes_room_for_note(self):
+        lyrics = "\n".join(["Un vers destul de lung pentru slide"] * 8)
+        slide = build_plan(lyrics, marks={("S1", 1): Mark("FP")}).slides[0]
+        self.assertEqual(slide_layout(slide, show_amen=False)[1], LABEL_SPACE_IN)
+
+    def test_note_moves_left_when_amen_is_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.pptx")
+            for show_amen in (True, False):
+                generate_presentation("unu", "", path, show_amen=show_amen,
+                                      marks={("S1", 1): Mark("FP")})
+                with zipfile.ZipFile(path) as zf:
+                    xml = zf.read("ppt/slides/slide1.xml").decode()
+                minidom.parseString(xml)
+                self.assertIn("<a:t>FP</a:t>", xml)
+                self.assertEqual('algn="l"' in xml, show_amen)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,15 @@ AMEN_WIDTH_IN = 1.6
 AMEN_HEIGHT_IN = 0.62
 AMEN_BOTTOM_IN = 0.25   # distanța până la marginea de jos a slide-ului
 
+# Semnele puse de utilizator pe un slide anume: „P” (pauză după el) sau „FP”
+# (fără pauză), în același colț ca „Amin”; dacă apar amândouă, semnul trece
+# în stânga-jos. Versurile care se repetă stau între „/:” și „:/”.
+NOTE_PAUSE = "P"
+NOTE_NO_PAUSE = "FP"
+NOTE_FONT_PT = 28
+REPEAT_START = "/:"
+REPEAT_END = ":/"
+
 # Estimarea spațiului ocupat de text:
 # - lățimea fiecărui caracter, în fracțiuni din mărimea fontului, după
 #   metricile Arial Bold (literele cu diacritice au lățimea literei de bază);
@@ -385,6 +394,16 @@ class Slide:
     kind: str = ""
     code: str = ""
     amen: bool = False  # ultimul slide cu versuri: aici se afișează „Amin”
+    occurrence: int = 0  # a câta oară apare secțiunea în cântare (de la 1)
+    note: str = ""       # NOTE_PAUSE, NOTE_NO_PAUSE sau nimic
+
+
+@dataclass
+class Mark:
+    """Semnele alese de utilizator pentru o apariție a unei secțiuni."""
+
+    note: str = ""
+    repeat: bool = False
 
 
 @dataclass
@@ -397,9 +416,58 @@ class Plan:
     errors: list[str]
 
 
-def build_plan(lyrics: str, title: str = "", order_text: str = "") -> Plan:
+def _is_repeated(text: str) -> bool:
+    """Spune dacă tot textul e deja prins între „/:” și „:/”."""
+    text = text.strip()
+    return (text.startswith(REPEAT_START) and text.endswith(REPEAT_END)
+            and text.count(REPEAT_START) == 1 and text.count(REPEAT_END) == 1)
+
+
+def toggle_repeat(selection: str) -> str:
+    """Pune versurile selectate între „/:” și „:/” sau, dacă sunt deja, scoate
+    semnele. Fiecare secțiune e tratată separat (e alt slide), iar etichetele
+    rămân în afara semnelor."""
+    # bucăți alternative: (e versuri?, text), cu etichetele și rândurile goale
+    # păstrate exact cum erau
+    parts: list[tuple[bool, str]] = []
+    at_block_start = True
+    for line in selection.splitlines(keepends=True):
+        if not line.strip():
+            parts.append((False, line))
+            at_block_start = True
+            continue
+        header = parse_header(line, at_block_start)
+        at_block_start = False
+        if header:
+            split = len(line.rstrip()) - len(header[2])
+            parts.append((False, line[:split] if header[2] else line))
+            line = line[split:] if header[2] else ""
+        if line:
+            if parts and parts[-1][0]:
+                parts[-1] = (True, parts[-1][1] + line)
+            else:
+                parts.append((True, line))
+
+    remove = all(_is_repeated(text) for is_lyrics, text in parts if is_lyrics)
+    result = ""
+    for is_lyrics, text in parts:
+        core = text.strip()
+        if is_lyrics and _is_repeated(text) == remove:
+            new = (core[len(REPEAT_START):-len(REPEAT_END)].strip() if remove
+                   else f"{REPEAT_START} {core} {REPEAT_END}")
+            text = text.replace(core, new, 1)
+        result += text
+    return result
+
+
+def build_plan(lyrics: str, title: str = "", order_text: str = "",
+               marks: dict[tuple[str, int], Mark] | None = None) -> Plan:
     """Calculează slide-urile: titlul (opțional) + secțiunile în ordinea de
-    cântare (cea scrisă de utilizator, sau cea automată dacă e goală)."""
+    cântare (cea scrisă de utilizator, sau cea automată dacă e goală).
+
+    `marks` conține semnele puse pe slide-uri, după (cod, a câta apariție):
+    („R”, 2) e refrenul cântat a doua oară.
+    """
     song = parse_song(lyrics)
     auto = auto_order(song)
 
@@ -410,7 +478,15 @@ def build_plan(lyrics: str, title: str = "", order_text: str = "") -> Plan:
         order = auto
 
     slides = [Slide(title.strip())] if title.strip() else []
-    slides += [Slide("\n".join(sec.lines), sec.name, sec.kind, sec.code) for sec in order]
+    counts: dict[str, int] = {}
+    for sec in order:
+        n = counts[sec.code] = counts.get(sec.code, 0) + 1
+        mark = (marks or {}).get((sec.code, n), Mark())
+        text = "\n".join(sec.lines)
+        if mark.repeat and not _is_repeated(text):
+            text = f"{REPEAT_START} {text} {REPEAT_END}"
+        slides.append(Slide(text, sec.name, sec.kind, sec.code,
+                            occurrence=n, note=mark.note))
     if order:
         slides[-1].amen = True
     return Plan(slides, song, auto, errors)
@@ -461,8 +537,9 @@ def compute_font_size(text: str, reserved_in: float = 0.0) -> int:
     return max(MIN_FONT_PT, min(MAX_FONT_PT, font_size))
 
 
-def amen_overlaps(text: str, font_pt: int) -> bool:
-    """Spune dacă versurile, centrate pe slide, ar ajunge peste „Amin”."""
+def corner_overlaps(text: str, font_pt: int) -> bool:
+    """Spune dacă versurile, centrate pe slide, ar ajunge peste „Amin” sau
+    peste semnul din colț (fiind centrate, ambele colțuri au același loc)."""
     lines = text.splitlines()
     line_h = font_pt * LINE_HEIGHT_FACTOR / 72
     text_bottom = (SLIDE_HEIGHT_IN + len(lines) * line_h) / 2
@@ -482,12 +559,13 @@ def slide_layout(slide: Slide, show_labels: bool = False,
                  show_amen: bool = True) -> tuple[int, float]:
     """Mărimea fontului (pt) și banda liberă de sus și de jos (inch).
 
-    Banda e rezervată când se afișează eticheta sau când „Amin” nu are loc
-    în colț lângă versuri; altfel, versurile folosesc tot slide-ul.
+    Banda e rezervată când se afișează eticheta sau când „Amin” / „P” nu au
+    loc în colț lângă versuri; altfel, versurile folosesc tot slide-ul.
     """
     if not (show_labels and slide.label):
         font_pt = compute_font_size(slide.text)
-        if not (show_amen and slide.amen and amen_overlaps(slide.text, font_pt)):
+        in_corner = slide.note or (show_amen and slide.amen)
+        if not (in_corner and corner_overlaps(slide.text, font_pt)):
             return font_pt, 0.0
     return compute_font_size(slide.text, 2 * LABEL_SPACE_IN), LABEL_SPACE_IN
 
@@ -679,14 +757,18 @@ def _label_shape_xml(label: str) -> str:
 </p:sp>"""
 
 
-def _amen_shape_xml() -> str:
-    """Caseta cu „Amin”, în colțul din dreapta-jos."""
+def _corner_shape_xml(shape_id: int, name: str, text: str, font_pt: int,
+                      left: bool = False) -> str:
+    """Caseta cu „Amin” sau „P” / „FP”, în colțul din dreapta-jos (sau, cu
+    `left`, din stânga-jos)."""
     cx = int(AMEN_WIDTH_IN * EMU_PER_INCH)
     cy = int(AMEN_HEIGHT_IN * EMU_PER_INCH)
     off_x = int((SLIDE_WIDTH_IN - MARGIN_IN) * EMU_PER_INCH) - cx
+    if left:
+        off_x = int(MARGIN_IN * EMU_PER_INCH)
     off_y = int((SLIDE_HEIGHT_IN - AMEN_BOTTOM_IN) * EMU_PER_INCH) - cy
     return f"""<p:sp>
-<p:nvSpPr><p:cNvPr id="4" name="Amin"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:nvSpPr><p:cNvPr id="{shape_id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
 <p:spPr>
 <a:xfrm><a:off x="{off_x}" y="{off_y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
 <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
@@ -695,16 +777,16 @@ def _amen_shape_xml() -> str:
 <p:txBody>
 <a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:noAutofit/></a:bodyPr>
 <a:lstStyle/>
-<a:p><a:pPr algn="r"/><a:r><a:rPr lang="ro-RO" sz="{AMEN_FONT_PT * 100}" b="1" i="1" dirty="0">
+<a:p><a:pPr algn="{'l' if left else 'r'}"/><a:r><a:rPr lang="ro-RO" sz="{font_pt * 100}" b="1" i="1" dirty="0">
 <a:solidFill><a:srgbClr val="{AMEN_COLOR}"/></a:solidFill>
 <a:latin typeface="{AMEN_FONT_NAME}"/><a:cs typeface="{AMEN_FONT_NAME}"/></a:rPr>
-<a:t>{AMEN_TEXT}</a:t></a:r></a:p>
+<a:t>{escape(text)}</a:t></a:r></a:p>
 </p:txBody>
 </p:sp>"""
 
 
 def _slide_xml(text: str, font_size_pt: int, label: str = "",
-               band_in: float = 0.0, amen: bool = False) -> str:
+               band_in: float = 0.0, amen: bool = False, note: str = "") -> str:
     """XML-ul unui slide: fundal negru + casetă de text centrată.
 
     Fiecare linie a strofei devine un paragraf centrat orizontal; caseta
@@ -713,7 +795,8 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "",
     run (sz este în sutimi de punct), fără auto-fit (<a:noAutofit/>).
 
     Dacă `label` e completat, eticheta secțiunii apare mică, în colț; cu
-    `amen`, apare și „Amin” în dreapta-jos. Caseta versurilor se micșorează
+    `amen`, apare și „Amin” în dreapta-jos, iar `note` („P” / „FP”) stă în
+    același colț, sau în stânga-jos dacă locul e luat de „Amin”. Caseta versurilor se micșorează
     egal sus și jos cu `band_in` (vezi `slide_layout`), ca să nu le acopere.
     """
     # Poziția și dimensiunea casetei de text, în EMU
@@ -732,7 +815,9 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "",
         for line in text.splitlines()
     )
     label_shape = _label_shape_xml(label) if label else ""
-    amen_shape = _amen_shape_xml() if amen else ""
+    corner_shapes = _corner_shape_xml(4, "Amin", AMEN_TEXT, AMEN_FONT_PT) if amen else ""
+    if note:
+        corner_shapes += _corner_shape_xml(5, "Semn", note, NOTE_FONT_PT, left=amen)
 
     return _XML_DECL + f"""<p:sld xmlns:a="{_NS_A}" xmlns:r="{_NS_R}" xmlns:p="{_NS_P}">
 <p:cSld>{_BLACK_BG}
@@ -753,7 +838,7 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "",
 </p:txBody>
 </p:sp>
 {label_shape}
-{amen_shape}
+{corner_shapes}
 </p:spTree>
 </p:cSld>
 <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
@@ -792,7 +877,7 @@ def write_pptx(slides: list[Slide], title: str, output_path: str,
             font_size, band_in = slide_layout(slide, show_labels, show_amen)
             zf.writestr(f"ppt/slides/slide{i}.xml",
                         _slide_xml(slide.text, font_size, label, band_in,
-                                   show_amen and slide.amen))
+                                   show_amen and slide.amen, slide.note))
             zf.writestr(f"ppt/slides/_rels/slide{i}.xml.rels", _SLIDE_RELS)
 
     return num_slides
@@ -800,13 +885,14 @@ def write_pptx(slides: list[Slide], title: str, output_path: str,
 
 def generate_presentation(lyrics: str, title: str, output_path: str,
                           order_text: str = "", show_labels: bool = False,
-                          show_amen: bool = True) -> int:
+                          show_amen: bool = True,
+                          marks: dict[tuple[str, int], Mark] | None = None) -> int:
     """Generează fișierul .pptx și returnează numărul de slide-uri create.
 
     Aruncă ValueError dacă textul nu conține versuri sau dacă ordinea de
     cântare are greșeli.
     """
-    plan = build_plan(lyrics, title, order_text)
+    plan = build_plan(lyrics, title, order_text, marks)
     if not plan.song.sections:
         raise ValueError("Textul nu conține versuri.")
     if plan.errors:
@@ -869,6 +955,16 @@ Dacă lași câmpul gol, aplicația cântă secțiunile în ordinea scrisă
 Ca să alegi tu ordinea, scrie codurile în câmp, de exemplu:
   S1 R S2 R B R R      sau      S1 R S2 Rx2 C
 „Rx2” înseamnă refrenul de două ori.
+
+Pauze și repetări
+
+Click pe un slide din previzualizare, ca să-i pui un semn în colț:
+  P     pauză după slide          FP    fără pauză
+Semnul e doar pentru slide-ul ales (de ex. doar al doilea refren).
+Din același meniu, tot slide-ul poate fi pus între /: și :/ (se repetă).
+
+Ca să repeți doar câteva versuri, selectează-le în editor și apasă
+„/: Repetă :/”. Apăsat încă o dată, butonul scoate semnele.
 
 Eticheta pe slide
 
@@ -968,6 +1064,9 @@ class Vers2GoApp:
         self._thumb_fonts: dict[int, tkfont.Font] = {}
         self._refresh_job = None
         self.plan: Plan | None = None
+        self.marks: dict[tuple[str, int], Mark] = {}
+        self._marked_lines: set[str] = set()  # versurile de la ultima recalculare
+        self._thumbs: list[tuple[float, float, float, float, Slide]] = []
 
         self._build_header()
         body = tk.Frame(root, bg=UI_BG)
@@ -1063,6 +1162,8 @@ class Vers2GoApp:
         top.pack(fill="x")
         self._label(top, "Versuri", 10, True).pack(side="left")
         ttk.Button(top, text="Golește", command=self.clear_lyrics).pack(side="right")
+        ttk.Button(top, text="/: Repetă :/", command=self.repeat_selection).pack(
+            side="right", padx=(0, self.px(8)))
 
         chips = tk.Frame(inner, bg=UI_CARD)
         chips.pack(fill="x", pady=(self.px(8), self.px(8)))
@@ -1101,7 +1202,8 @@ class Vers2GoApp:
 
         self.editor_hint = self._label(
             inner, "Pune eticheta (S1, R, B, C) pe un rând separat, deasupra versurilor. "
-                   "Strofele fără etichetă se numerotează singure.",
+                   "Strofele fără etichetă se numerotează singure. "
+                   "Versurile selectate se pun între /: și :/ cu butonul „Repetă”.",
             9, color=UI_MUTED)
         self.editor_hint.pack(fill="x", pady=(self.px(8), 0))
         self.editor_hint.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width))
@@ -1130,10 +1232,13 @@ class Vers2GoApp:
 
         # Previzualizarea: miniaturi negre exact în ordinea slide-urilor
         head = tk.Frame(inner, bg=UI_CARD)
-        head.pack(fill="x", pady=(self.px(16), self.px(8)))
+        head.pack(fill="x", pady=(self.px(16), 0))
         self._label(head, "Previzualizare", 10, True).pack(side="left")
         self.count_label = self._label(head, "", 9, color=UI_MUTED)
         self.count_label.pack(side="right")
+
+        self._label(inner, "Click pe un slide pentru pauză (P), fără pauză (FP) sau repetare.",
+                    9, color=UI_MUTED).pack(fill="x", pady=(0, self.px(8)))
 
         preview = tk.Frame(inner, bg=UI_FIELD, highlightthickness=1, highlightbackground=UI_BORDER)
         preview.pack(fill="both", expand=True)
@@ -1145,6 +1250,10 @@ class Vers2GoApp:
         self.canvas.bind("<Configure>", lambda _e: self.draw_preview())
         self.canvas.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
         self.canvas.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
+        self.canvas.bind("<Button-1>", self._on_slide_click)
+        self.canvas.bind("<Button-3>", self._on_slide_click)
+        self.canvas.bind("<Motion>", lambda e: self.canvas.configure(
+            cursor="hand2" if self._slide_at(e) else ""))
 
         self.show_labels = tk.BooleanVar(value=False)
         ttk.Checkbutton(inner, text="Arată numele secțiunii pe slide (mic, în colț)",
@@ -1196,6 +1305,22 @@ class Vers2GoApp:
         numbers = [sec.number or 1 for sec in song.sections if sec.kind == "R"]
         self.insert_label(f"R{max(numbers, default=0) + 1}" if numbers else "R")
 
+    def repeat_selection(self):
+        """Pune (sau scoate) semnele de repetare la versurile selectate; fără
+        selecție, la rândul pe care e cursorul."""
+        text = self.lyrics_text
+        if text.tag_ranges("sel"):
+            start, end = text.index("sel.first"), text.index("sel.last")
+        else:
+            start, end = text.index("insert linestart"), text.index("insert lineend")
+        old = text.get(start, end)
+        new = toggle_repeat(old)
+        if new != old:
+            text.replace(start, end, new)
+            # selecția rămâne, ca o nouă apăsare să scoată semnele
+            text.tag_add("sel", start, f"{start} +{len(new)} chars")
+        text.focus_set()
+
     def clear_lyrics(self):
         if self.lyrics_text.get("1.0", "end").strip() and not messagebox.askyesno(
                 "Golește versurile", "Ștergi tot textul din casetă?"):
@@ -1216,18 +1341,22 @@ class Vers2GoApp:
         _dark_title_bar(win)
         text = tk.Text(win, font=(UI_FONT, 10), wrap="word", relief="flat", bd=0,
                        padx=self.px(22), pady=self.px(18), bg=UI_CARD, fg=UI_TEXT,
-                       width=72, height=34, highlightthickness=0)
+                       width=72, height=46, highlightthickness=0)
+        scroll = ttk.Scrollbar(win, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
         text.insert("1.0", HELP_TEXT)
         for heading in ("Cum marchezi secțiunile cântării", "Ordinea de cântare",
-                        "Eticheta pe slide"):
+                        "Pauze și repetări", "Eticheta pe slide"):
             start = text.search(heading, "1.0")
             text.tag_add("h", start, f"{start} lineend")
         text.tag_configure("h", font=(UI_FONT, 12, "bold"), spacing1=self.px(6),
                            spacing3=self.px(4))
         text.configure(state="disabled")
-        text.pack(fill="both", expand=True)
+        # butonul primul, ca să rămână vizibil și pe ecranele mici
         ttk.Button(win, text="Am înțeles", command=win.destroy).pack(
-            anchor="e", padx=self.px(18), pady=(0, self.px(14)))
+            side="bottom", anchor="e", padx=self.px(18), pady=(0, self.px(14)))
+        scroll.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
 
     # --- Recalcularea slide-urilor ---------------------------------------
 
@@ -1240,7 +1369,15 @@ class Vers2GoApp:
     def refresh(self):
         self._refresh_job = None
         lyrics = self.lyrics_text.get("1.0", "end")
-        self.plan = build_plan(lyrics, self.title_entry.get(), self.order_entry.get())
+        # dacă nu mai e niciun vers dinainte, e altă cântare: semnele vechi
+        # nu trebuie să ajungă pe slide-urile ei
+        lines = {line.strip(" /:") for line in lyrics.splitlines()
+                 if line.strip(" /:") and not parse_header(line)}
+        if self._marked_lines.isdisjoint(lines):
+            self.marks.clear()
+        self._marked_lines = lines
+        self.plan = build_plan(lyrics, self.title_entry.get(), self.order_entry.get(),
+                               self.marks)
         self.highlight_labels()
         self.update_status()
         self.draw_preview()
@@ -1292,6 +1429,7 @@ class Vers2GoApp:
         relativă a fontului ca în fișierul generat."""
         c = self.canvas
         c.delete("all")
+        self._thumbs = []
         if not self.plan:
             return
 
@@ -1328,6 +1466,8 @@ class Vers2GoApp:
             top = y + caption_h
             # conturul subțire desparte slide-ul negru de fundalul întunecat
             c.create_rectangle(x, top, x + tw, top + th, fill="#000000", outline=UI_BORDER)
+            if slide.code:
+                self._thumbs.append((x, y, x + tw, top + th, slide))
 
             label = slide.label if show_labels else ""
             font_pt, _band = slide_layout(slide, show_labels, show_amen)
@@ -1339,15 +1479,63 @@ class Vers2GoApp:
                 c.create_text(x + MARGIN_IN * 72 * pt_to_px, top + 0.3 * 72 * pt_to_px,
                               anchor="nw", text=label, fill="#" + LABEL_COLOR,
                               font=(FONT_NAME, -max(4, round(LABEL_FONT_PT * pt_to_px))))
-            if show_amen and slide.amen:
-                c.create_text(x + tw - MARGIN_IN * 72 * pt_to_px,
-                              top + th - AMEN_BOTTOM_IN * 72 * pt_to_px,
-                              anchor="se", text=AMEN_TEXT, fill="#" + AMEN_COLOR,
-                              font=(AMEN_FONT_NAME, -max(4, round(AMEN_FONT_PT * pt_to_px)),
-                                    "bold italic"))
+            amen = show_amen and slide.amen
+            for text, size_pt, left in ((AMEN_TEXT if amen else "", AMEN_FONT_PT, False),
+                                        (slide.note, NOTE_FONT_PT, amen)):
+                margin = MARGIN_IN * 72 * pt_to_px
+                if text:
+                    # puțin mai mare decât la scară, altfel „P” nu s-ar vedea
+                    c.create_text(x + margin if left else x + tw - margin,
+                                  top + th - AMEN_BOTTOM_IN * 72 * pt_to_px,
+                                  anchor="sw" if left else "se", text=text,
+                                  fill="#" + AMEN_COLOR,
+                                  font=(AMEN_FONT_NAME, -max(self.px(11), round(size_pt * pt_to_px)),
+                                        "bold italic"))
 
         rows = (len(self.plan.slides) + cols - 1) // cols
         c.configure(scrollregion=(0, 0, width, gap + rows * (th + caption_h + gap)))
+
+    # --- Semnele de pe slide-uri -----------------------------------------
+
+    def _slide_at(self, event) -> Slide | None:
+        """Slide-ul cu versuri aflat sub cursor, dacă există."""
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        for x0, y0, x1, y1, slide in self._thumbs:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return slide
+        return None
+
+    def _on_slide_click(self, event):
+        slide = self._slide_at(event)
+        if slide:
+            menu = self.slide_menu(slide)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+    def slide_menu(self, slide: Slide) -> tk.Menu:
+        """Meniul cu semnele unui slide: P / FP / nimic și repetarea."""
+        mark = self.marks.get((slide.code, slide.occurrence), Mark())
+        # variabilele trebuie ținute minte cât timp meniul e deschis
+        self._note_var = tk.StringVar(value=mark.note)
+        self._repeat_var = tk.BooleanVar(value=mark.repeat)
+
+        def apply():
+            self.marks[slide.code, slide.occurrence] = Mark(
+                self._note_var.get(), self._repeat_var.get())
+            self.refresh()
+
+        menu = tk.Menu(self.root, tearoff=False, bg=UI_BUTTON, fg=UI_TEXT,
+                       activebackground=UI_ACCENT, activeforeground="#FFFFFF",
+                       selectcolor=UI_TEXT, font=(UI_FONT, 10), bd=0)
+        for text, note in (("Fără semn", ""), ("P — pauză după slide", NOTE_PAUSE),
+                           ("FP — fără pauză", NOTE_NO_PAUSE)):
+            menu.add_radiobutton(label=text, value=note, variable=self._note_var, command=apply)
+        menu.add_separator()
+        menu.add_checkbutton(label="/: Repetă tot slide-ul :/", variable=self._repeat_var,
+                             command=apply)
+        return menu
 
     def _on_wheel(self, event):
         self.canvas.yview_scroll(int(-event.delta / 120), "units")
