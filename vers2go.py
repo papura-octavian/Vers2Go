@@ -1517,19 +1517,23 @@ class Vers2GoApp:
     def slide_menu(self, slide: Slide) -> tk.Menu:
         """Meniul cu semnele unui slide: P / FP / nimic și repetarea."""
         mark = self.marks.get((slide.code, slide.occurrence), Mark())
+        # Tk înlocuiește o valoare goală cu textul opțiunii („Fără semn”), deci
+        # lipsa semnului are nevoie de o valoare a ei
+        no_note = "-"
         # variabilele trebuie ținute minte cât timp meniul e deschis
-        self._note_var = tk.StringVar(value=mark.note)
+        self._note_var = tk.StringVar(value=mark.note or no_note)
         self._repeat_var = tk.BooleanVar(value=mark.repeat)
 
         def apply():
+            note = self._note_var.get()
             self.marks[slide.code, slide.occurrence] = Mark(
-                self._note_var.get(), self._repeat_var.get())
+                "" if note == no_note else note, self._repeat_var.get())
             self.refresh()
 
         menu = tk.Menu(self.root, tearoff=False, bg=UI_BUTTON, fg=UI_TEXT,
                        activebackground=UI_ACCENT, activeforeground="#FFFFFF",
                        selectcolor=UI_TEXT, font=(UI_FONT, 10), bd=0)
-        for text, note in (("Fără semn", ""), ("P — pauză după slide", NOTE_PAUSE),
+        for text, note in (("Fără semn", no_note), ("P — pauză după slide", NOTE_PAUSE),
                            ("FP — fără pauză", NOTE_NO_PAUSE)):
             menu.add_radiobutton(label=text, value=note, variable=self._note_var, command=apply)
         menu.add_separator()

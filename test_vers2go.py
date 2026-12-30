@@ -5,11 +5,12 @@ Rulare:  python -m unittest test_vers2go
 
 import os
 import tempfile
+import tkinter as tk
 import unittest
 import zipfile
 from xml.dom import minidom
 
-from vers2go import (LABEL_SPACE_IN, Mark, build_plan, compute_font_size, corner_overlaps,
+from vers2go import (LABEL_SPACE_IN, Mark, Vers2GoApp, build_plan, compute_font_size, corner_overlaps,
                      generate_presentation, parse_header, slide_layout, toggle_repeat)
 
 
@@ -197,6 +198,31 @@ class MarkTests(unittest.TestCase):
                 minidom.parseString(xml)
                 self.assertIn("<a:t>FP</a:t>", xml)
                 self.assertEqual('algn="l"' in xml, show_amen)
+
+
+class SlideMenuTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"fără ecran: {exc}")
+        self.addCleanup(self.root.destroy)
+        self.root.withdraw()
+        self.app = Vers2GoApp(self.root)
+
+    def choose(self, item):
+        """Alege o opțiune din meniul primului slide și întoarce slide-ul."""
+        self.app.slide_menu(self.app.plan.slides[0]).invoke(item)
+        return self.app.plan.slides[0]
+
+    def test_every_option_and_clearing(self):
+        plain = self.app.plan.slides[0].text
+        self.assertEqual(self.choose(1).note, "P")
+        self.assertEqual(self.choose(0).note, "")
+        self.assertEqual(self.choose(2).note, "FP")
+        self.assertEqual(self.choose(0).note, "")
+        self.assertEqual(self.choose(4).text, f"/: {plain} :/")
+        self.assertEqual(self.choose(4).text, plain)
 
 
 if __name__ == "__main__":
