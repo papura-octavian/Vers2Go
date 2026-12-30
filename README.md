@@ -81,6 +81,17 @@ cu versuri primește „Amin” în colțul din dreapta-jos, cu galben, bold și
 ultima secțiune de cântat. Dacă versurile ar ajunge peste el, fontul lor se
 micșorează puțin.
 
+### Pauze și repetări
+
+- **Click pe un slide** din previzualizare deschide un meniu cu semnele lui:
+  **P** (pauză după slide), **FP** (fără pauză) și repetarea întregului
+  slide. Semnele se pun doar pe apariția aleasă, de exemplu doar pe al
+  doilea refren. P și FP apar în dreapta-jos, iar pe slide-ul cu „Amin”
+  trec în stânga-jos.
+- **Doar câteva versuri:** selectează-le în editor și apasă
+  **„/: Repetă :/”**. Ele apar pe slide între `/:` și `:/`. Apăsat din nou,
+  butonul scoate semnele.
+
 ## Rulare în development
 
 Necesită doar Python 3.10+ (tkinter este inclus în instalarea standard de
