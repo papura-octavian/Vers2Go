@@ -116,6 +116,13 @@ class PptxTests(unittest.TestCase):
                          for i in range(1, n + 1)]
         self.assertEqual(found, [False] * (n - 1) + [True])
 
+    def test_amen_can_be_turned_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.pptx")
+            generate_presentation("unu", "", path, show_amen=False)
+            with zipfile.ZipFile(path) as zf:
+                self.assertNotIn("Amin", zf.read("ppt/slides/slide1.xml").decode())
+
     def test_bad_order_raises(self):
         with self.assertRaises(ValueError):
             generate_presentation("unu", "", os.devnull, "S9")
@@ -139,6 +146,11 @@ class AmenTests(unittest.TestCase):
         font_pt, band_in = slide_layout(slide)
         self.assertEqual(band_in, LABEL_SPACE_IN)
         self.assertFalse(amen_overlaps(slide.text, font_pt))
+
+    def test_full_slide_keeps_full_size_when_off(self):
+        slide = build_plan("\n".join(["Un vers destul de lung pentru slide"] * 8)).slides[-1]
+        self.assertEqual(slide_layout(slide, show_amen=False),
+                         (compute_font_size(slide.text), 0.0))
 
 
 if __name__ == "__main__":
