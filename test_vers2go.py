@@ -9,7 +9,8 @@ import unittest
 import zipfile
 from xml.dom import minidom
 
-from vers2go import build_plan, generate_presentation, parse_header
+from vers2go import (LABEL_SPACE_IN, amen_overlaps, build_plan, compute_font_size,
+                     generate_presentation, parse_header, slide_layout)
 
 
 def song(*blocks):
@@ -106,9 +107,38 @@ class PptxTests(unittest.TestCase):
                     slide = zf.read("ppt/slides/slide2.xml").decode()
                     self.assertEqual("Strofa 1" in slide, show_labels)
 
+    def test_amen_only_on_last_slide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.pptx")
+            n = generate_presentation(song("S1\nunu", "R\ncor", "S2\ndoi"), "Titlu", path)
+            with zipfile.ZipFile(path) as zf:
+                found = ["Amin" in zf.read(f"ppt/slides/slide{i}.xml").decode()
+                         for i in range(1, n + 1)]
+        self.assertEqual(found, [False] * (n - 1) + [True])
+
     def test_bad_order_raises(self):
         with self.assertRaises(ValueError):
             generate_presentation("unu", "", os.devnull, "S9")
+
+
+class AmenTests(unittest.TestCase):
+    def test_repeated_section_is_marked_once(self):
+        slides = build_plan(song("S1\nunu", "R\ncor"), "", "R S1 R").slides
+        self.assertEqual([s.amen for s in slides], [False, False, True])
+
+    def test_title_alone_is_not_marked(self):
+        self.assertFalse(build_plan("", "Titlu").slides[0].amen)
+
+    def test_short_text_keeps_full_size(self):
+        slide = build_plan("unu\ndoi").slides[-1]
+        self.assertEqual(slide_layout(slide), (compute_font_size(slide.text), 0.0))
+
+    def test_full_slide_makes_room(self):
+        slide = build_plan("\n".join(["Un vers destul de lung pentru slide"] * 8)).slides[-1]
+        self.assertTrue(amen_overlaps(slide.text, compute_font_size(slide.text)))
+        font_pt, band_in = slide_layout(slide)
+        self.assertEqual(band_in, LABEL_SPACE_IN)
+        self.assertFalse(amen_overlaps(slide.text, font_pt))
 
 
 if __name__ == "__main__":

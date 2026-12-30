@@ -73,6 +73,17 @@ LABEL_COLOR = "8C8C8C"
 LABEL_FONT_PT = 18
 LABEL_SPACE_IN = 0.5
 
+# „Amin” pe ultimul slide cu versuri, în colțul din dreapta-jos: semnul că
+# aceea e ultima secțiune de cântat. Are alt font și altă culoare decât
+# versurile, ca să nu fie confundat cu ele.
+AMEN_TEXT = "Amin"
+AMEN_COLOR = "FFD700"
+AMEN_FONT_NAME = "Georgia"
+AMEN_FONT_PT = 36
+AMEN_WIDTH_IN = 1.6
+AMEN_HEIGHT_IN = 0.62
+AMEN_BOTTOM_IN = 0.25   # distanța până la marginea de jos a slide-ului
+
 # Estimarea spațiului ocupat de text:
 # - lățimea fiecărui caracter, în fracțiuni din mărimea fontului, după
 #   metricile Arial Bold (literele cu diacritice au lățimea literei de bază);
@@ -373,6 +384,7 @@ class Slide:
     label: str = ""
     kind: str = ""
     code: str = ""
+    amen: bool = False  # ultimul slide cu versuri: primește „Amin” în colț
 
 
 @dataclass
@@ -399,6 +411,8 @@ def build_plan(lyrics: str, title: str = "", order_text: str = "") -> Plan:
 
     slides = [Slide(title.strip())] if title.strip() else []
     slides += [Slide("\n".join(sec.lines), sec.name, sec.kind, sec.code) for sec in order]
+    if order:
+        slides[-1].amen = True
     return Plan(slides, song, auto, errors)
 
 
@@ -445,6 +459,36 @@ def compute_font_size(text: str, reserved_in: float = 0.0) -> int:
     # Limităm la un interval rezonabil: strofele foarte scurte nu devin
     # absurd de mari, iar cele foarte lungi rămân lizibile.
     return max(MIN_FONT_PT, min(MAX_FONT_PT, font_size))
+
+
+def amen_overlaps(text: str, font_pt: int) -> bool:
+    """Spune dacă versurile, centrate pe slide, ar ajunge peste „Amin”."""
+    lines = text.splitlines()
+    line_h = font_pt * LINE_HEIGHT_FACTOR / 72
+    text_bottom = (SLIDE_HEIGHT_IN + len(lines) * line_h) / 2
+    amen_top = SLIDE_HEIGHT_IN - AMEN_BOTTOM_IN - AMEN_HEIGHT_IN
+    amen_left = SLIDE_WIDTH_IN - MARGIN_IN - AMEN_WIDTH_IN
+
+    for i, line in enumerate(reversed(lines)):
+        if text_bottom - i * line_h <= amen_top:
+            break  # rândul acesta și cele de deasupra lui sunt mai sus
+        width = line_width_em(line) * WIDTH_SAFETY * font_pt / 72
+        if (SLIDE_WIDTH_IN + width) / 2 > amen_left:
+            return True
+    return False
+
+
+def slide_layout(slide: Slide, show_labels: bool = False) -> tuple[int, float]:
+    """Mărimea fontului (pt) și banda liberă de sus și de jos (inch).
+
+    Banda e rezervată când se afișează eticheta sau când „Amin” nu are loc
+    în colț lângă versuri; altfel, versurile folosesc tot slide-ul.
+    """
+    if not (show_labels and slide.label):
+        font_pt = compute_font_size(slide.text)
+        if not (slide.amen and amen_overlaps(slide.text, font_pt)):
+            return font_pt, 0.0
+    return compute_font_size(slide.text, 2 * LABEL_SPACE_IN), LABEL_SPACE_IN
 
 
 # ---------------------------------------------------------------------------
@@ -634,7 +678,32 @@ def _label_shape_xml(label: str) -> str:
 </p:sp>"""
 
 
-def _slide_xml(text: str, font_size_pt: int, label: str = "") -> str:
+def _amen_shape_xml() -> str:
+    """Caseta cu „Amin”, în colțul din dreapta-jos."""
+    cx = int(AMEN_WIDTH_IN * EMU_PER_INCH)
+    cy = int(AMEN_HEIGHT_IN * EMU_PER_INCH)
+    off_x = int((SLIDE_WIDTH_IN - MARGIN_IN) * EMU_PER_INCH) - cx
+    off_y = int((SLIDE_HEIGHT_IN - AMEN_BOTTOM_IN) * EMU_PER_INCH) - cy
+    return f"""<p:sp>
+<p:nvSpPr><p:cNvPr id="4" name="Amin"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr>
+<a:xfrm><a:off x="{off_x}" y="{off_y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+<a:noFill/>
+</p:spPr>
+<p:txBody>
+<a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:noAutofit/></a:bodyPr>
+<a:lstStyle/>
+<a:p><a:pPr algn="r"/><a:r><a:rPr lang="ro-RO" sz="{AMEN_FONT_PT * 100}" b="1" i="1" dirty="0">
+<a:solidFill><a:srgbClr val="{AMEN_COLOR}"/></a:solidFill>
+<a:latin typeface="{AMEN_FONT_NAME}"/><a:cs typeface="{AMEN_FONT_NAME}"/></a:rPr>
+<a:t>{AMEN_TEXT}</a:t></a:r></a:p>
+</p:txBody>
+</p:sp>"""
+
+
+def _slide_xml(text: str, font_size_pt: int, label: str = "",
+               band_in: float = 0.0, amen: bool = False) -> str:
     """XML-ul unui slide: fundal negru + casetă de text centrată.
 
     Fiecare linie a strofei devine un paragraf centrat orizontal; caseta
@@ -642,11 +711,11 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "") -> str:
     (centrare verticală). Mărimea fontului e scrisă explicit pe fiecare
     run (sz este în sutimi de punct), fără auto-fit (<a:noAutofit/>).
 
-    Dacă `label` e completat, eticheta secțiunii apare mică, în colț, iar
-    caseta versurilor se micșorează egal sus și jos ca să nu o acopere.
+    Dacă `label` e completat, eticheta secțiunii apare mică, în colț; cu
+    `amen`, apare și „Amin” în dreapta-jos. Caseta versurilor se micșorează
+    egal sus și jos cu `band_in` (vezi `slide_layout`), ca să nu le acopere.
     """
     # Poziția și dimensiunea casetei de text, în EMU
-    band_in = LABEL_SPACE_IN if label else 0.0
     off_x = int(MARGIN_IN * EMU_PER_INCH)
     off_y = int((MARGIN_IN + band_in) * EMU_PER_INCH)
     ext_cx = int((SLIDE_WIDTH_IN - 2 * MARGIN_IN) * EMU_PER_INCH)
@@ -662,6 +731,7 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "") -> str:
         for line in text.splitlines()
     )
     label_shape = _label_shape_xml(label) if label else ""
+    amen_shape = _amen_shape_xml() if amen else ""
 
     return _XML_DECL + f"""<p:sld xmlns:a="{_NS_A}" xmlns:r="{_NS_R}" xmlns:p="{_NS_P}">
 <p:cSld>{_BLACK_BG}
@@ -682,6 +752,7 @@ def _slide_xml(text: str, font_size_pt: int, label: str = "") -> str:
 </p:txBody>
 </p:sp>
 {label_shape}
+{amen_shape}
 </p:spTree>
 </p:cSld>
 <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
@@ -717,8 +788,9 @@ def write_pptx(slides: list[Slide], title: str, output_path: str,
 
         for i, slide in enumerate(slides, start=1):
             label = slide.label if show_labels else ""
-            font_size = compute_font_size(slide.text, 2 * LABEL_SPACE_IN if label else 0)
-            zf.writestr(f"ppt/slides/slide{i}.xml", _slide_xml(slide.text, font_size, label))
+            font_size, band_in = slide_layout(slide, show_labels)
+            zf.writestr(f"ppt/slides/slide{i}.xml",
+                        _slide_xml(slide.text, font_size, label, band_in, slide.amen))
             zf.writestr(f"ppt/slides/_rels/slide{i}.xml.rels", _SLIDE_RELS)
 
     return num_slides
@@ -1250,7 +1322,7 @@ class Vers2GoApp:
             c.create_rectangle(x, top, x + tw, top + th, fill="#000000", outline=UI_BORDER)
 
             label = slide.label if show_labels else ""
-            font_pt = compute_font_size(slide.text, 2 * LABEL_SPACE_IN if label else 0)
+            font_pt, _band = slide_layout(slide, show_labels)
             size_px = max(4, round(font_pt * pt_to_px))
             c.create_text(x + tw / 2, top + th / 2, text=slide.text, fill="#FFFFFF",
                           justify="center", font=self._thumb_font(size_px),
@@ -1259,6 +1331,12 @@ class Vers2GoApp:
                 c.create_text(x + MARGIN_IN * 72 * pt_to_px, top + 0.3 * 72 * pt_to_px,
                               anchor="nw", text=label, fill="#" + LABEL_COLOR,
                               font=(FONT_NAME, -max(4, round(LABEL_FONT_PT * pt_to_px))))
+            if slide.amen:
+                c.create_text(x + tw - MARGIN_IN * 72 * pt_to_px,
+                              top + th - AMEN_BOTTOM_IN * 72 * pt_to_px,
+                              anchor="se", text=AMEN_TEXT, fill="#" + AMEN_COLOR,
+                              font=(AMEN_FONT_NAME, -max(4, round(AMEN_FONT_PT * pt_to_px)),
+                                    "bold italic"))
 
         rows = (len(self.plan.slides) + cols - 1) // cols
         c.configure(scrollregion=(0, 0, width, gap + rows * (th + caption_h + gap)))

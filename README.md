@@ -74,6 +74,13 @@ Bifa **„Arată numele secțiunii pe slide"** (oprită implicit) scrie mic și
 gri, în colțul fiecărui slide, „Strofa 1", „Refren" etc. — util echipei de
 proiecție.
 
+### „Amin” pe ultimul slide
+
+Ultimul slide cu versuri primește automat „Amin” în colțul din dreapta-jos,
+cu galben, bold și italic, în alt font decât versurile, ca să se vadă că e
+ultima secțiune de cântat. Dacă versurile ar ajunge peste el, fontul lor se
+micșorează puțin.
+
 ## Rulare în development
 
 Necesită doar Python 3.10+ (tkinter este inclus în instalarea standard de
