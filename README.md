@@ -76,8 +76,8 @@ proiecție.
 
 ### „Amin” pe ultimul slide
 
-Ultimul slide cu versuri primește automat „Amin” în colțul din dreapta-jos,
-cu galben, bold și italic, în alt font decât versurile, ca să se vadă că e
+Cu bifa **„Arată „Amin” pe ultimul slide”** (pornită implicit), ultimul slide
+cu versuri primește „Amin” în colțul din dreapta-jos, cu galben, bold și italic, în alt font decât versurile, ca să se vadă că e
 ultima secțiune de cântat. Dacă versurile ar ajunge peste el, fontul lor se
 micșorează puțin.
 

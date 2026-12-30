@@ -384,7 +384,7 @@ class Slide:
     label: str = ""
     kind: str = ""
     code: str = ""
-    amen: bool = False  # ultimul slide cu versuri: primește „Amin” în colț
+    amen: bool = False  # ultimul slide cu versuri: aici se afișează „Amin”
 
 
 @dataclass
@@ -478,7 +478,8 @@ def amen_overlaps(text: str, font_pt: int) -> bool:
     return False
 
 
-def slide_layout(slide: Slide, show_labels: bool = False) -> tuple[int, float]:
+def slide_layout(slide: Slide, show_labels: bool = False,
+                 show_amen: bool = True) -> tuple[int, float]:
     """Mărimea fontului (pt) și banda liberă de sus și de jos (inch).
 
     Banda e rezervată când se afișează eticheta sau când „Amin” nu are loc
@@ -486,7 +487,7 @@ def slide_layout(slide: Slide, show_labels: bool = False) -> tuple[int, float]:
     """
     if not (show_labels and slide.label):
         font_pt = compute_font_size(slide.text)
-        if not (slide.amen and amen_overlaps(slide.text, font_pt)):
+        if not (show_amen and slide.amen and amen_overlaps(slide.text, font_pt)):
             return font_pt, 0.0
     return compute_font_size(slide.text, 2 * LABEL_SPACE_IN), LABEL_SPACE_IN
 
@@ -768,7 +769,7 @@ def _core_xml(title: str) -> str:
 
 
 def write_pptx(slides: list[Slide], title: str, output_path: str,
-               show_labels: bool = False) -> int:
+               show_labels: bool = False, show_amen: bool = True) -> int:
     """Scrie fișierul .pptx cu slide-urile date și returnează numărul lor."""
     num_slides = len(slides)
 
@@ -788,16 +789,18 @@ def write_pptx(slides: list[Slide], title: str, output_path: str,
 
         for i, slide in enumerate(slides, start=1):
             label = slide.label if show_labels else ""
-            font_size, band_in = slide_layout(slide, show_labels)
+            font_size, band_in = slide_layout(slide, show_labels, show_amen)
             zf.writestr(f"ppt/slides/slide{i}.xml",
-                        _slide_xml(slide.text, font_size, label, band_in, slide.amen))
+                        _slide_xml(slide.text, font_size, label, band_in,
+                                   show_amen and slide.amen))
             zf.writestr(f"ppt/slides/_rels/slide{i}.xml.rels", _SLIDE_RELS)
 
     return num_slides
 
 
 def generate_presentation(lyrics: str, title: str, output_path: str,
-                          order_text: str = "", show_labels: bool = False) -> int:
+                          order_text: str = "", show_labels: bool = False,
+                          show_amen: bool = True) -> int:
     """Generează fișierul .pptx și returnează numărul de slide-uri create.
 
     Aruncă ValueError dacă textul nu conține versuri sau dacă ordinea de
@@ -808,7 +811,7 @@ def generate_presentation(lyrics: str, title: str, output_path: str,
         raise ValueError("Textul nu conține versuri.")
     if plan.errors:
         raise ValueError("\n".join(plan.errors))
-    return write_pptx(plan.slides, title, output_path, show_labels)
+    return write_pptx(plan.slides, title, output_path, show_labels, show_amen)
 
 
 # ---------------------------------------------------------------------------
@@ -1147,6 +1150,10 @@ class Vers2GoApp:
         ttk.Checkbutton(inner, text="Arată numele secțiunii pe slide (mic, în colț)",
                         variable=self.show_labels,
                         command=self.draw_preview).pack(fill="x", pady=(self.px(12), 0))
+        self.show_amen = tk.BooleanVar(value=True)
+        ttk.Checkbutton(inner, text="Arată „Amin” pe ultimul slide",
+                        variable=self.show_amen,
+                        command=self.draw_preview).pack(fill="x", pady=(self.px(6), 0))
 
         self.generate_button = ttk.Button(inner, text="Generează PowerPoint",
                                           style="Accent.TButton", command=self.on_generate)
@@ -1298,6 +1305,7 @@ class Vers2GoApp:
         caption_h = self.px(22)
         pt_to_px = tw / (SLIDE_WIDTH_IN * 72)  # pixeli de miniatură per punct
         show_labels = self.show_labels.get()
+        show_amen = self.show_amen.get()
 
         if not self.plan.slides:
             c.create_text(width / 2, self.px(60), text="Slide-urile apar aici pe măsură ce scrii.",
@@ -1322,7 +1330,7 @@ class Vers2GoApp:
             c.create_rectangle(x, top, x + tw, top + th, fill="#000000", outline=UI_BORDER)
 
             label = slide.label if show_labels else ""
-            font_pt, _band = slide_layout(slide, show_labels)
+            font_pt, _band = slide_layout(slide, show_labels, show_amen)
             size_px = max(4, round(font_pt * pt_to_px))
             c.create_text(x + tw / 2, top + th / 2, text=slide.text, fill="#FFFFFF",
                           justify="center", font=self._thumb_font(size_px),
@@ -1331,7 +1339,7 @@ class Vers2GoApp:
                 c.create_text(x + MARGIN_IN * 72 * pt_to_px, top + 0.3 * 72 * pt_to_px,
                               anchor="nw", text=label, fill="#" + LABEL_COLOR,
                               font=(FONT_NAME, -max(4, round(LABEL_FONT_PT * pt_to_px))))
-            if slide.amen:
+            if show_amen and slide.amen:
                 c.create_text(x + tw - MARGIN_IN * 72 * pt_to_px,
                               top + th - AMEN_BOTTOM_IN * 72 * pt_to_px,
                               anchor="se", text=AMEN_TEXT, fill="#" + AMEN_COLOR,
@@ -1383,7 +1391,8 @@ class Vers2GoApp:
             return  # utilizatorul a anulat dialogul
 
         try:
-            num_slides = write_pptx(plan.slides, title, output_path, self.show_labels.get())
+            num_slides = write_pptx(plan.slides, title, output_path,
+                                    self.show_labels.get(), self.show_amen.get())
         except PermissionError:
             messagebox.showerror(
                 "Eroare la salvare",
